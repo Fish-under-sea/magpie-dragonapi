@@ -238,13 +238,13 @@ test('image 分组里 endpoint 写 openai 的生图模型也归为 image，不�
   assert.equal(m.capabilities.output.text, false, '生图模型不向 LLM 输出文本')
   assert.equal('variants' in m, false, '生图模型不该带 LLM 的思考强度档位')
 })
-test('per-model protocol: Claude 走 Anthropic 根地址，Gemini 走 /v1beta', () => {
+test('per-model protocol: Claude 走 Anthropic 的 /v1，Gemini 走 /v1beta', () => {
   const c = buildCatalog(snapshot, { cur: CUR, site: SITE })
   const claudeRow = c.rows.find((r) => r.name === 'claude-opus-5-5')
   assert.ok(claudeRow, '快照里应有 claude-opus-5-5')
   const claude = c.models[claudeRow.id]
   assert.equal(claude.api.npm, '@ai-sdk/anthropic')
-  assert.equal(claude.api.url, SITE, 'Anthropic 的 base 是根地址')
+  assert.equal(claude.api.url, SITE + '/v1', 'Anthropic 的 base 要带 /v1：magpie 只在 base 后拼 /messages')
 
   const gemRow = c.rows.find((r) => r.name === 'gemini-3-pro-image-preview')
   assert.ok(gemRow, '快照里应有 gemini 图像模型')

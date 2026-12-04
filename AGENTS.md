@@ -62,7 +62,7 @@
 - 生图模型的 `capabilities.output` 必须是 `image:true, text:false`；`text:true` 会被 magpie 当成可对话文本模型，导致既不进 LLM 也进不了 Image models 选择器。
 
 ## 每个模型走自己的协议端点
-- `npmOf` 按 `supported_endpoint_types` 给模型定协议：有 `anthropic` → `@ai-sdk/anthropic`，有 `gemini` → `@ai-sdk/google`，其余 `@ai-sdk/openai-compatible`。`apiFor` 同时给出对应 base：Anthropic 是根地址，Gemini 是 `/v1beta`，OpenAI 兼容是 `/v1`。
+- `npmOf` 按 `supported_endpoint_types` 给模型定协议：有 `anthropic` → `@ai-sdk/anthropic`，有 `gemini` → `@ai-sdk/google`，其余 `@ai-sdk/openai-compatible`。`apiFor` 同时给出对应 base：**Anthropic 与 OpenAI 兼容都是 `/v1`**，Gemini 是 `/v1beta`。magpie 只在 base 后拼 `/messages`、`/chat/completions`，所以 Anthropic 的 base 少了 `/v1` 会打到站点前端页（2026-12-04 实测：根地址 → `200 text/html` "New API"，`/v1` → 正常 `200`，`/messages` 根本不是 API 路由）。
 - `loader` **不要**写全局 `baseURL`：写死会把所有模型压回同一个协议。magpie 的取值顺序是 loader.baseURL → 模型自己的 `api.url` → provider 的 `api` → npm 默认。
 - Gemini 把模型名放在 URL `/models/<id>:generateContent` 里，所以 `loader.fetch` 除了改 body 的 `model`，还要把 URL 里的 `分组/模型` 还原成裸模型名；`:` 后面的动作段不能被编码。
 - Responses：对话模型统一用 `@ai-sdk/openai`（Responses API）。站点实测提供 `/v1/responses`（无鉴权 401 = 端点存在），Responses 的 prompt cache 命中高于 chat completions。生图/视频仍留在 `@ai-sdk/openai-compatible`，否则 magpie 的 Images API 画不出图。

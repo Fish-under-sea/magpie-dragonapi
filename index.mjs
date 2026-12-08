@@ -372,19 +372,48 @@ export default async function dragonapi(input, options) {
             }
 
             const body = init?.body
-            if (typeof body !== 'string') {
-              return nextHref !== href ? fetch(nextHref, init) : fetch(input_, init)
+            const url = nextHref !== href ? nextHref : input_
+            const srcHeaders = init?.headers ?? (input_ && typeof input_ === 'object' ? input_.headers : undefined)
+            const contentType = readHeader(srcHeaders, 'content-type')
+            const isMultipart = /^multipart\/form-data\b/i.test(contentType)
+
+            // 1. FormData（例如 /v1/images/edits、带参考图的 /v1/videos）
+            if (typeof FormData !== 'undefined' && body instanceof FormData) {
+              const next = rewriteFormDataModel(body, bareModel)
+              if (!next) return fetch(url, init)
+              const headers = stripHeaders(srcHeaders, ['content-type', 'content-length'])
+              return fetch(url, headers ? { ...init, headers, body: next } : { ...init, body: next })
             }
+
+            // 2. 原始序列化 multipart/form-data（magpie 宿主代理给插件的 /images/edits 等）
+            if (isMultipart && body != null) {
+              try {
+                const raw = await bodyToBytes(body)
+                if (raw) {
+                  const form = await new Response(raw, { headers: { 'content-type': contentType } }).formData()
+                  const next = rewriteFormDataModel(form, bareModel)
+                  if (next) {
+                    const headers = stripHeaders(srcHeaders, ['content-type', 'content-length'])
+                    return fetch(url, headers ? { ...init, headers, body: next } : { ...init, body: next })
+                  }
+                }
+              } catch { /* 解析失败时原样透传，不掩盖上游行为 */ }
+              return fetch(url, init)
+            }
+
+            // 3. JSON 请求体（字符串或 Uint8Array / ArrayBuffer）
+            const jsonText = await bodyToJsonText(body, contentType)
+            if (jsonText == null) return fetch(url, init)
             let parsed
-            try { parsed = JSON.parse(body) } catch {
-              return nextHref !== href ? fetch(nextHref, init) : fetch(input_, init)
+            try { parsed = JSON.parse(jsonText) } catch {
+              return fetch(url, init)
             }
             const bare = bareModel(parsed?.model)
-            if (!bare) return nextHref !== href ? fetch(nextHref, init) : fetch(input_, init)
+            if (!bare) return fetch(url, init)
             // `分组/模型` → `模型`。分组已经由账号选定了，请求里不需要它。
             parsed.model = bare
-            const url = nextHref !== href ? nextHref : input_
-            return fetch(url, { ...init, body: JSON.stringify(parsed) })
+            const headers = stripHeaders(srcHeaders, ['content-length'])
+            return fetch(url, headers ? { ...init, headers, body: JSON.stringify(parsed) } : { ...init, body: JSON.stringify(parsed) })
           },
         }
       },
@@ -490,6 +519,73 @@ export default async function dragonapi(input, options) {
       if (s) await s.close()
     },
   }
+}
+
+/** 大小写不敏感地读取单个请求头。 */
+function readHeader(headers, name) {
+  if (!headers) return ''
+  try {
+    if (typeof headers.get === 'function') return String(headers.get(name) || '')
+    const want = name.toLowerCase()
+    if (Array.isArray(headers)) {
+      for (const pair of headers) {
+        if (Array.isArray(pair) && String(pair[0] || '').toLowerCase() === want) return String(pair[1] || '')
+      }
+      return ''
+    }
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === want) return Array.isArray(v) ? String(v[0] || '') : String(v || '')
+    }
+  } catch { /* 异常头结构按缺失处理 */ }
+  return ''
+}
+
+/** 克隆请求头并移除指定字段（改写 body 后避免残留过期 Content-Length / 旧 boundary）。 */
+function stripHeaders(headers, dropNames) {
+  if (!headers) return undefined
+  const out = new Headers(headers)
+  for (const name of dropNames) out.delete(name)
+  return out
+}
+
+/** 将 FormData 中带 `分组/` 前缀的 model 字段还原为裸模型名；无需改写时返回 null。 */
+function rewriteFormDataModel(form, bareModel) {
+  let changed = false
+  for (const [k, v] of form.entries()) {
+    if (k === 'model' && typeof v === 'string' && bareModel(v)) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return null
+  const next = new FormData()
+  for (const [k, v] of form.entries()) {
+    if (k === 'model' && typeof v === 'string') {
+      const bare = bareModel(v)
+      next.append(k, bare || v)
+    } else {
+      next.append(k, v)
+    }
+  }
+  return next
+}
+
+/** 将常见 fetch body 转为 Uint8Array，无法同步/异步读字节时返回 null。 */
+async function bodyToBytes(body) {
+  if (typeof body === 'string') return new TextEncoder().encode(body)
+  if (body instanceof ArrayBuffer) return new Uint8Array(body)
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+  if (typeof Blob !== 'undefined' && body instanceof Blob) return new Uint8Array(await body.arrayBuffer())
+  return null
+}
+
+/** 从字符串或二进制 JSON body 读取文本；非 JSON 负载返回 null。 */
+async function bodyToJsonText(body, contentType) {
+  if (typeof body === 'string') return body
+  if (body == null) return null
+  if (contentType && !/json/i.test(contentType)) return null
+  const bytes = await bodyToBytes(body)
+  return bytes ? new TextDecoder().decode(bytes) : null
 }
 
 /** 只留某个分组的模型。 */

@@ -289,3 +289,103 @@ test('插件加载完成前本地服务已经 listen（避免宿主反代打到�
   assert.match(src, /setTimeout\(resolve, 3000\)/, '等待要有上限，不能顶到宿主的 20 秒加载上限')
 })
 
+test('loader 在 FormData 的 /v1/images/edits 请求中也把「分组/模型」还原成裸模型名并保留图片字节', async () => {
+  const loader = await plugin.auth.loader(async () => ({ key: 'sk-x', metadata: { group: 'image' } }))
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
+  const form = new FormData()
+  form.append('model', 'image/gpt-image-2.6')
+  form.append('prompt', '把背景改成深蓝')
+  form.append('image', new File([pngBytes], 'ref.png', { type: 'image/png' }))
+
+  let sentInit = null
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    sentInit = init
+    return new Response('{"data":[]}', { status: 200 })
+  }
+  try {
+    await loader.fetch('https://example.test/v1/images/edits', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer sk-x', 'Content-Length': '999' },
+      body: form,
+    })
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.ok(sentInit?.body instanceof FormData, '改写后的 multipart 应保持 FormData 交由 fetch 生成边界')
+  assert.equal(sentInit.body.get('model'), 'gpt-image-2.6', 'FormData 中的 model 必须去掉 image/ 分组前缀')
+  assert.equal(sentInit.body.get('prompt'), '把背景改成深蓝')
+  const file = sentInit.body.get('image')
+  assert.equal(file.name, 'ref.png')
+  assert.equal(file.type, 'image/png')
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), pngBytes)
+  const sentHeaders = new Headers(sentInit.headers)
+  assert.equal(sentHeaders.get('content-length'), null, '改写 body 后必须移除过期的 Content-Length')
+  assert.equal(sentHeaders.get('authorization'), 'Bearer sk-x')
+})
+
+test('loader 在原始字节 multipart/form-data（如 magpie 代理 /images/edits、/videos）中也还原裸模型名', async () => {
+  const loader = await plugin.auth.loader(async () => ({ key: 'sk-x', metadata: { group: '视频' } }))
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad, 0xbe, 0xef])
+  const srcForm = new FormData()
+  srcForm.append('model', '视频/seedance-2.5-flash-特价')
+  srcForm.append('prompt', '镜头缓慢推进')
+  srcForm.append('input_reference', new File([pngBytes], 'first.png', { type: 'image/png' }))
+  const serialized = new Response(srcForm)
+  const contentType = serialized.headers.get('content-type')
+  const rawBytes = new Uint8Array(await serialized.arrayBuffer())
+
+  let sentInit = null
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    sentInit = init
+    return new Response('{"id":"vid_1"}', { status: 200 })
+  }
+  try {
+    await loader.fetch('https://example.test/v1/videos', {
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType,
+        'Content-Length': String(rawBytes.byteLength),
+        Authorization: 'Bearer sk-x',
+      },
+      body: rawBytes,
+    })
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.ok(sentInit?.body instanceof FormData, '原始 multipart 字节改写后应产出新的 FormData')
+  assert.equal(sentInit.body.get('model'), 'seedance-2.5-flash-特价', '必须去掉中文分组前缀「视频/」')
+  assert.equal(sentInit.body.get('prompt'), '镜头缓慢推进')
+  const file = sentInit.body.get('input_reference')
+  assert.equal(file.name, 'first.png')
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), pngBytes)
+  const sentHeaders = new Headers(sentInit.headers)
+  assert.equal(sentHeaders.get('content-type'), null, '换用新 FormData 时必须去掉旧 boundary 的 Content-Type')
+  assert.equal(sentHeaders.get('content-length'), null, '改写 body 后必须去掉旧 Content-Length')
+})
+
+test('loader 在 Uint8Array 承载的 JSON 请求体中也还原裸模型名并清理过期 Content-Length', async () => {
+  const loader = await plugin.auth.loader(async () => ({ key: 'sk-x', metadata: { group: 'image' } }))
+  const rawJson = new TextEncoder().encode(JSON.stringify({ model: 'image/gpt-image-2.5-sunburst', prompt: '一只白猫' }))
+
+  let sentInit = null
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    sentInit = init
+    return new Response('{"data":[]}', { status: 200 })
+  }
+  try {
+    await loader.fetch('https://example.test/v1/images/generations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': String(rawJson.byteLength) },
+      body: rawJson,
+    })
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.equal(JSON.parse(sentInit.body).model, 'gpt-image-2.5-sunburst')
+  const sentHeaders = new Headers(sentInit.headers)
+  assert.equal(sentHeaders.get('content-length'), null)
+})
+
